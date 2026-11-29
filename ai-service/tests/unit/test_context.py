@@ -2,6 +2,8 @@
 
 import re
 
+from inline_snapshot import external_file
+
 from app.context.examples import ESTIMATION_EXAMPLES, RATE_CARD_EUR, format_eur
 from app.services.llm_service import build_system_prompt, build_user_message
 
@@ -65,3 +67,11 @@ def test_user_message_carries_the_transcription_as_delimited_data() -> None:
 def test_user_message_restates_the_task_after_the_transcription() -> None:
     message = build_user_message("hola mundo")
     assert message.rindex("Estima el proyecto") > message.index("</transcription>")
+
+
+def test_system_prompt_matches_the_reviewed_snapshot() -> None:
+    """Any change to the prompt shows up as a diff of snapshots/system_prompt.md to review.
+
+    Regenerate after an intended change with: pytest --inline-snapshot=fix
+    """
+    assert build_system_prompt() == external_file("snapshots/system_prompt.md", format=".txt")

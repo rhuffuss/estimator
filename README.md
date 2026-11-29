@@ -48,7 +48,8 @@ estimator/
     │   ├── schemas/estimation.py   # contratos de request/response
     │   └── context/examples.py     # estimaciones de referencia y tarifas (datos estáticos)
     ├── scripts/smoke_test.sh     # smoke test contra un servidor arrancado
-    ├── tests/                    # estructura, config, contexto, servicio y API
+    ├── tests/unit/               # tests herméticos (CI): 100 % de cobertura
+    ├── tests/live/               # tests end-to-end contra los LLM reales (opt-in)
     ├── .env.example
     └── pyproject.toml / uv.lock
 ```
@@ -134,30 +135,94 @@ La configuración se valida **al arrancar**. Si falta la key del proveedor elegi
 
 ---
 
-## Validación automática (pipeline)
+## Calidad del código y validación automática
+
+### Herramientas
+
+| Ámbito | Herramienta | Política |
+|---|---|---|
+| Validación de datos | **Pydantic v2** | Se valida en todas las fronteras. **Entrada HTTP**: `strict`, `extra="forbid"` y límites de longitud. **Salida HTTP**: modelos de respuesta y `ErrorResponse` documentado en OpenAPI. **Configuración**: `pydantic-settings`, que no arranca si falta la key o hay valores inválidos, y que rechaza claves desconocidas en `.env` para que una errata no pase desapercibida. **Datos del proveedor**: `LLMCompletion`; un dato inválido, como tokens negativos, se convierte en un 502 y nunca en un 500. **Datos de referencia**: dataclasses de Pydantic validadas al importar (`Role` es un `Literal` y las horas, `PositiveInt`). Los tests también leen las respuestas de la API con estos modelos. |
+| Lint | **Ruff** con `select = ["ALL"]` | Están activas todas las reglas estables de Ruff; las de *preview* no. Hay 3 excepciones globales justificadas en `pyproject.toml`: conflicto con el formateador, cabeceras de copyright y mensajes en excepciones propias. La convención Google de pydocstyle desactiva las reglas de docstrings incompatibles con ella. En `tests/` se ignoran además la familia D (docstrings) y las reglas S101, PLR2004 y SLF001, y en todo el código hay un único `# noqa`, justificado. Es más estricto que las configuraciones curadas de proyectos de referencia como Home Assistant, Pydantic o FastAPI, que eligen subconjuntos. |
+| Formato | **Ruff format** | Obligatorio en la CI. |
+| Tipos | **Pyrefly** (Meta) con preset `strict` | Ningún `Any` implícito. Además son error: retornos sin anotar, `Any` explícito tanto al escribirlo como al usar valores de tipo `Any` (por ejemplo, JSON sin validar), APIs deprecadas y casts redundantes. **No se respeta ningún comentario de supresión** (`enabled-ignores = []`): `# type: ignore` y `# pyrefly: ignore` no tienen efecto. Todo el código, tests incluidos, está tipado al completo. |
+| Tests | **pytest** | Orden aleatorio (`pytest-randomly`), los warnings son errores, `--strict-markers` y `--strict-config`. |
+| Cobertura | **pytest-cov** | **100 % de líneas y ramas** obligatorio (`fail_under = 100`), sin marcadores de exclusión: `# pragma: no cover` no tiene efecto. |
+| Propiedades | **Hypothesis** | El postprocesado se prueba con cientos de desgloses generados en cada ejecución (100 ejemplos por propiedad), con horas de hasta 99.999 y filas con ruido. Se comprueba que los totales siempre cuadran con la tabla de tarifas, que la función es idempotente, que ninguna entrada la hace fallar y que nunca dice que ha corregido algo que no ha cambiado. |
+| Snapshots | **inline-snapshot** | Dos snapshots en `tests/unit/snapshots/`: el system prompt y la política de calidad (las secciones de Ruff, Pyrefly, coverage y pytest del `pyproject.toml`). Cualquier cambio aparece como un diff que hay que aprobar a propósito con `pytest --inline-snapshot=fix`. |
+
+`test_quality_gates.py` hace que los tests también vigilen la calidad:
+- Ejecuta Pyrefly sobre todo el proyecto.
+- Comprueba que la política sigue rechazando 9 patrones prohibidos, entre ellos los comentarios `# type: ignore` y `# pyrefly: ignore`.
+- Falla si alguien relaja la configuración de Ruff, Pyrefly, la cobertura o pytest sin actualizar el snapshot.
+
+### Tests
+
+```text
+ai-service/tests/
+├── unit/   # 111 tests herméticos: sin red, sin .env y sin LLM real (CI)
+└── live/   # 10 tests end-to-end contra OpenAI y Anthropic reales (opt-in, cuestan dinero)
+```
+
+- **Estructura** (`test_structure.py`):
+  - Existe el árbol de carpetas que pide el ejercicio.
+  - `.env.example` documenta exactamente los campos de `Settings`: ni uno de más ni uno de menos, y sin secretos.
+  - `.env` está ignorado por git.
+  - Hay transcripciones de ejemplo y README.
+- **Configuración** (`test_config.py`):
+  - Carga desde el entorno.
+  - Key obligatoria según el proveedor y modelo por defecto.
+  - Rechazo de valores inválidos y de claves desconocidas en `.env`.
+  - Los secretos no aparecen ni en `repr` ni en los errores.
+- **Contexto CAG** (`test_context.py`):
+  - Ejemplos con aritmética coherente, inyectados en el prompt y en orden.
+  - Recordatorio de la tarea tras la transcripción.
+  - Snapshot del prompt.
+- **Servicio** (`test_llm_service.py`):
+  - Mensajes system/user y despacho por proveedor.
+  - Adaptadores de OpenAI y Anthropic, que se cierran después de cada petición, reciben la key y el timeout correctos y tienen reintentos acotados.
+  - Tokens cacheados de Anthropic y uso de tokens ausente.
+  - Datos inválidos del proveedor.
+  - Cada error del SDK se mapea exactamente a 502 o 504.
+  - Warning en las respuestas truncadas.
+- **Postprocesado** (`test_postprocessing.py`):
+  - Casos concretos: miles con punto, la coma siempre como separador decimal y valores absurdos.
+  - Propiedades con Hypothesis.
+- **API** (`test_api.py`):
+  - `/health`, `/docs` y el contrato de `POST /api/v1/estimate`, con las respuestas validadas con Pydantic.
+  - Los 502/504 están documentados en OpenAPI.
+  - 422 sin llamar al LLM, también ante campos extra.
+  - Un dato inválido del proveedor da 502 y no 500.
+  - Ni el 502 ni el 504 filtran detalles internos.
+  - Con `LOG_LEVEL=DEBUG`, los loggers del SDK y de HTTP no bajan de INFO.
+- **Calidad** (`test_quality_gates.py`): Pyrefly en el proyecto, patrones prohibidos y snapshot de la política.
+- **Live** (`tests/live/`), una vez por proveedor con key en `.env`:
+  - Las transcripciones de ejemplo producen estimaciones coherentes, comprobadas con un validador independiente del postprocesado.
+  - Una transcripción en inglés recibe respuesta en español, comprobado sobre el texto y no solo sobre los títulos.
+  - Una prompt injection se ignora.
+  - Una conversación que no es de software se rechaza.
+
+### Pipeline (CI)
 
 La CI de GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) se ejecuta en cada push y cada pull request:
 
 1. `uv sync --locked`: las dependencias coinciden exactamente con `uv.lock`.
-2. `ruff check` y `ruff format --check`: lint y formato.
-3. `pytest`: 71 tests que cubren:
-   - **Estructura** (`test_structure.py`): existe el árbol de carpetas que pide el ejercicio; `.env.example` documenta todas las variables sin valores secretos; `.env` está en `.gitignore`; hay transcripción de ejemplo y README.
-   - **Configuración** (`test_config.py`): key obligatoria según proveedor, modelo por defecto, y que los secretos no se filtran ni en `repr` ni en los errores de validación.
-   - **Contexto CAG** (`test_context.py`): al menos 2 ejemplos, aritmética coherente (horas × tarifa = coste y totales = suma), todos los ejemplos inyectados en el prompt, orden de las secciones y recordatorio de la tarea tras la transcripción.
-   - **Servicio** (`test_llm_service.py`): mensajes system/user, despacho por proveedor, adaptadores de OpenAI y Anthropic con respuestas tipadas del SDK (incluidos los tokens cacheados de Anthropic), reintentos acotados, mapeo de errores y timeouts, y que la respuesta lleva los totales recalculados.
-   - **Postprocesado** (`test_postprocessing.py`): corrige totales y costes de fila erróneos, no toca estimaciones correctas ni respuestas sin tabla, aborta ante roles desconocidos y admite horas decimales.
-   - **API** (`test_api.py`): `/health`, `/docs`, contrato de `POST /api/v1/estimate`, validaciones 422 sin llamar al LLM, 502/504 sin filtrar detalles internos, y que las transcripciones de ejemplo son peticiones válidas.
-4. **Smoke test**: arranca el servidor real con uvicorn y comprueba `/health`, `/docs` y que `/openapi.json` documenta el endpoint.
+2. `ruff check` (todas las reglas) y `ruff format --check`.
+3. `pyrefly check`: tipado estricto. Los errores aparecen como anotaciones en el PR.
+4. `pytest`: tests unitarios con un 100 % de cobertura de ramas.
+5. **Smoke test**: arranca el servidor real con uvicorn y comprueba `/health`, `/docs` y que `/openapi.json` documenta el endpoint.
 
-La CI **nunca llama a un LLM real**: los proveedores se sustituyen por fakes y no hay coste ni secretos en el pipeline. Para una prueba end-to-end real, en local y con tu `.env`:
+La CI **nunca llama a un LLM real**: no hay coste ni secretos en el pipeline. En local, con tu `.env`:
 
 ```bash
 cd ai-service
-uv run uvicorn app.main:app &                   # servidor con tu .env
-RUN_ESTIMATE=1 ./scripts/smoke_test.sh          # health + docs + estimación real
+uv run ruff check . && uv run ruff format --check .   # lint y formato
+uv run pyrefly check                                   # tipos
+uv run pytest                                          # tests unitarios + cobertura
+uv run pytest tests/unit/test_api.py --no-cov         # un subconjunto (sin el umbral del 100 %)
+uv run pytest -m live --no-cov                         # end-to-end con los LLM reales
+uv run uvicorn app.main:app &                          # servidor con tu .env…
+RUN_ESTIMATE=1 ./scripts/smoke_test.sh                 # …y smoke test con estimación real
 ```
-
-Tests en local: `uv run pytest` · Lint: `uv run ruff check . && uv run ruff format --check .`
 
 ---
 
@@ -170,7 +235,7 @@ Tests en local: `uv run pytest` · Lint: `uv run ruff check . && uv run ruff for
   - `context` guarda los datos de referencia.
 
   La capa `context` es el punto de sustitución para pasar de CAG a RAG: el servicio no sabe de dónde vienen los ejemplos.
-- **Clientes asíncronos** (`AsyncOpenAI` y `AsyncAnthropic`). Una llamada al LLM tarda segundos; con clientes síncronos dentro de un endpoint `async` se bloquearía el event loop y el servicio no atendería otras peticiones mientras tanto.
+- **Clientes asíncronos** (`AsyncOpenAI` y `AsyncAnthropic`). Una llamada al LLM tarda segundos; con clientes síncronos dentro de un endpoint `async` se bloquearía el event loop y el servicio no atendería otras peticiones mientras tanto. El cliente se crea en cada petición y se cierra con `async with`. Un cliente asíncrono queda ligado al event loop que lo creó, y uno cacheado que se reutilice desde otro loop falla con «Event loop is closed». Lo detectaron los tests live.
 - **Dos proveedores** seleccionables con `LLM_PROVIDER`. Cada adaptador traduce la respuesta del SDK a un `LLMCompletion` común: texto, modelo, tokens y `finish_reason`.
 - **Ejemplos como datos estructurados.** Las estimaciones de referencia se definen como tareas (horas y rol) y el Markdown se genera a partir de ellas. Así costes y totales siempre cuadran: el modelo aprende imitando los ejemplos, y un ejemplo con sumas incorrectas enseñaría a sumar mal. Los ejemplos están en el **mismo formato Markdown** que se pide como salida.
 - **Prompt estático = prefijo cacheable.** El system prompt es idéntico en cada petición. OpenAI cachea automáticamente los prefijos largos repetidos. En Anthropic se marca con `cache_control`, que solo tiene efecto cuando el prompt supera el mínimo cacheable del modelo; por debajo de ese mínimo se ignora sin coste.

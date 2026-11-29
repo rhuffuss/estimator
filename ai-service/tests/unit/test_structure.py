@@ -5,7 +5,9 @@ import tomllib
 import pytest
 
 from app import __version__
-from tests.conftest import PROJECT_DIR, REPO_ROOT
+from app.config import Settings
+from tests.paths import PROJECT_DIR, REPO_ROOT, SAMPLE_TRANSCRIPTS_DIR
+from tests.unit.conftest import TEST_ENV
 
 REQUIRED_FILES = [
     "app/__init__.py",
@@ -25,15 +27,6 @@ REQUIRED_FILES = [
     ".python-version",
 ]
 
-REQUIRED_ENV_VARS = [
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "LLM_PROVIDER",
-    "LLM_MODEL",
-    "APP_ENV",
-    "LOG_LEVEL",
-]
-
 
 @pytest.mark.parametrize("relative_path", REQUIRED_FILES)
 def test_required_file_exists(relative_path: str) -> None:
@@ -42,7 +35,7 @@ def test_required_file_exists(relative_path: str) -> None:
 
 def test_readme_and_sample_transcriptions_are_in_the_repo() -> None:
     assert (REPO_ROOT / "README.md").is_file()
-    transcripts = list((REPO_ROOT / "examples" / "transcripts").glob("*.txt"))
+    transcripts = list(SAMPLE_TRANSCRIPTS_DIR.glob("*.txt"))
     assert transcripts, "at least one sample meeting transcription is required"
 
 
@@ -52,8 +45,8 @@ def test_env_example_documents_every_variable_without_secrets() -> None:
         for line in (PROJECT_DIR / ".env.example").read_text().splitlines()
         if line and not line.startswith("#")
     )
-    for name in REQUIRED_ENV_VARS:
-        assert name in entries, f"{name} missing from .env.example"
+    # Exactly the settings the service reads: none undocumented, none obsolete.
+    assert set(entries) == set(Settings.model_fields)
     assert entries["OPENAI_API_KEY"] == ""
     assert entries["ANTHROPIC_API_KEY"] == ""
     # Empty model -> provider default, so switching LLM_PROVIDER alone keeps a valid model.
@@ -68,3 +61,8 @@ def test_dotenv_is_git_ignored() -> None:
 def test_version_is_consistent() -> None:
     pyproject = tomllib.loads((PROJECT_DIR / "pyproject.toml").read_text())
     assert pyproject["project"]["version"] == __version__
+
+
+def test_unit_tests_pin_every_setting() -> None:
+    """A new setting must be added to TEST_ENV, or tests would silently use its default."""
+    assert set(TEST_ENV) == set(Settings.model_fields)

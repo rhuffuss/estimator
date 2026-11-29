@@ -6,35 +6,59 @@ rate card. Few-shot examples teach the model by imitation, so they must not cont
 All projects, clients and figures are fictitious.
 """
 
-from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Final, Literal, TypeGuard
 
-# Hourly rates (EUR/hour) per role. Shared by the examples and the system prompt.
-RATE_CARD_EUR: dict[str, int] = {
-    "Gestión de proyecto": 60,
-    "Diseño UX/UI": 50,
-    "Backend": 55,
-    "Frontend": 55,
-    "Mobile": 60,
-    "QA": 45,
-    "DevOps": 60,
-}
+from pydantic import NonNegativeInt, PositiveInt
+from pydantic.dataclasses import dataclass
+
+Role = Literal[
+    "Gestión de proyecto",
+    "Diseño UX/UI",
+    "Backend",
+    "Frontend",
+    "Mobile",
+    "QA",
+    "DevOps",
+]
+
+# Hourly rates (EUR/hour) per role. Shared by the examples, the prompt and the post-processing.
+RATE_CARD_EUR: Final = MappingProxyType[Role, int](
+    {
+        "Gestión de proyecto": 60,
+        "Diseño UX/UI": 50,
+        "Backend": 55,
+        "Frontend": 55,
+        "Mobile": 60,
+        "QA": 45,
+        "DevOps": 60,
+    }
+)
 
 
-def format_eur(amount: int) -> str:
+def is_role(value: str) -> TypeGuard[Role]:
+    """Tell whether `value` is one of the roles of the rate card."""
+    return value in RATE_CARD_EUR
+
+
+def format_eur(amount: NonNegativeInt) -> str:
     """Format an integer amount using Spanish thousands separators (18440 -> '18.440')."""
     return f"{amount:,}".replace(",", ".")
 
 
+# Pydantic dataclasses: the reference data is validated when the module is imported, so a
+# typo in a role or a non-positive number of hours fails fast instead of reaching the prompt.
 @dataclass(frozen=True, slots=True)
 class Task:
     """A line of the task breakdown."""
 
     name: str
-    role: str
-    hours: int
+    role: Role
+    hours: PositiveInt
 
     @property
     def cost_eur(self) -> int:
+        """Cost of the task: hours x the hourly rate of its role."""
         return self.hours * RATE_CARD_EUR[self.role]
 
 
@@ -51,10 +75,12 @@ class EstimationExample:
 
     @property
     def total_hours(self) -> int:
+        """Sum of the hours of every task."""
         return sum(task.hours for task in self.tasks)
 
     @property
     def total_cost_eur(self) -> int:
+        """Sum of the cost of every task."""
         return sum(task.cost_eur for task in self.tasks)
 
     def estimation_markdown(self) -> str:
@@ -114,8 +140,10 @@ ESTIMATION_EXAMPLES: tuple[EstimationExample, ...] = (
             "El proveedor de SMS lo contrata el cliente; su coste no está incluido.",
             "Sin pagos online en esta fase.",
             "Los datos del sistema actual se cargan manualmente; no hay migración automatizada.",
-            "¿El historial de las mascotas debe sincronizarse con el software de gestión que ya "
-            "usan las clínicas?",
+            (
+                "¿El historial de las mascotas debe sincronizarse con el software de gestión "
+                "que ya usan las clínicas?"
+            ),
         ),
     ),
     EstimationExample(

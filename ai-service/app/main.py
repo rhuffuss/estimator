@@ -1,7 +1,7 @@
 """FastAPI application: wiring of routers, logging and lifecycle."""
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -14,21 +14,26 @@ from app.routers import estimations
 
 logger = logging.getLogger(__name__)
 
+# At DEBUG the SDKs log full request options (prompts included) and the HTTP transport logs
+# headers: these loggers never go below INFO.
+_NOISY_LOGGERS = ("openai", "anthropic", "httpx2", "httpcore2")
+
 
 def configure_logging(level: str) -> None:
+    """Configure the root logger and keep the HTTP/SDK loggers at INFO or above."""
     logging.basicConfig(
         level=level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         force=True,
     )
-    # At DEBUG the SDKs log full request options (prompts included) and the HTTP transport
-    # logs headers: keep those loggers at INFO or above.
-    for noisy in ("openai", "anthropic", "httpx2", "httpcore2"):
-        logging.getLogger(noisy).setLevel(max(logging.getLevelName(level), logging.INFO))
+    numeric_level = max(logging.getLevelNamesMapping()[level], logging.INFO)
+    for name in _NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(numeric_level)
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+    """Validate the configuration and set up logging before serving requests."""
     settings = get_settings()  # fail fast on invalid configuration
     configure_logging(settings.LOG_LEVEL)
     logger.info(
@@ -57,12 +62,14 @@ app.include_router(estimations.router, prefix="/api/v1")
 
 
 class HealthResponse(BaseModel):
+    """Liveness payload."""
+
     status: Literal["ok"]
     version: str
     environment: str
 
 
-@app.get("/health", response_model=HealthResponse, tags=["health"])
+@app.get("/health", tags=["health"])
 async def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
     """Liveness check: the process is up and its configuration is valid."""
     return HealthResponse(status="ok", version=__version__, environment=settings.APP_ENV)

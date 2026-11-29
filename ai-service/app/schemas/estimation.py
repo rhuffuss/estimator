@@ -1,6 +1,6 @@
 """Request/response contracts of the estimation API."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 
 from app.config import Provider
 
@@ -13,6 +13,9 @@ class EstimationRequest(BaseModel):
     """A meeting transcription to estimate."""
 
     model_config = ConfigDict(
+        # Reject anything the contract does not define instead of silently ignoring it.
+        extra="forbid",
+        strict=True,
         str_strip_whitespace=True,
         json_schema_extra={
             "examples": [
@@ -37,15 +40,15 @@ class EstimationRequest(BaseModel):
 class TokenUsage(BaseModel):
     """Token consumption reported by the provider."""
 
-    input_tokens: int = Field(..., ge=0)
-    output_tokens: int = Field(..., ge=0)
-    total_tokens: int = Field(..., ge=0)
+    input_tokens: NonNegativeInt
+    output_tokens: NonNegativeInt
+    total_tokens: NonNegativeInt
 
 
 class EstimationResponse(BaseModel):
     """The generated estimation plus the metadata needed to trace and cost the call."""
 
-    estimation: str = Field(..., description="Estimation in Markdown.")
+    estimation: str = Field(..., min_length=1, description="Estimation in Markdown.")
     model: str = Field(..., description="Model that produced the estimation.")
     provider: Provider = Field(..., description="LLM provider used.")
     usage: TokenUsage
@@ -53,4 +56,10 @@ class EstimationResponse(BaseModel):
         default=None,
         description="Why the model stopped; a length/max_tokens value means truncated output.",
     )
-    latency_ms: int = Field(..., ge=0, description="Wall-clock time of the LLM call.")
+    latency_ms: NonNegativeInt = Field(..., description="Wall-clock time of the LLM call.")
+
+
+class ErrorResponse(BaseModel):
+    """Error body returned by the API (FastAPI's `HTTPException` shape)."""
+
+    detail: str

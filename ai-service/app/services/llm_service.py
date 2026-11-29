@@ -11,11 +11,11 @@ cacheable prefix for the providers' prompt caching, which is what makes CAG chea
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from functools import lru_cache
 
 import anthropic
 import openai
+from pydantic import BaseModel, ConfigDict, NonNegativeInt, ValidationError
 
 from app.config import Provider, Settings
 from app.context.examples import ESTIMATION_EXAMPLES, RATE_CARD_EUR, EstimationExample
@@ -33,14 +33,15 @@ class LLMTimeoutError(LLMServiceError):
     """The LLM provider did not answer in time."""
 
 
-@dataclass(frozen=True, slots=True)
-class LLMCompletion:
-    """Provider-agnostic result of a single completion."""
+class LLMCompletion(BaseModel):
+    """Provider-agnostic result of a single completion, validated at the provider boundary."""
+
+    model_config = ConfigDict(frozen=True)
 
     text: str
     model: str
-    input_tokens: int
-    output_tokens: int
+    input_tokens: NonNegativeInt
+    output_tokens: NonNegativeInt
     finish_reason: str | None
 
 
@@ -156,67 +157,84 @@ def build_user_message(transcription: str) -> str:
 MAX_RETRIES = 1
 
 
-@lru_cache(maxsize=4)
+# A client is created per request and closed with `async with`. Async SDK clients hold an
+# HTTP connection pool bound to the event loop that created it: a cached client reused from
+# another loop (tests, workers, reloads) fails with "Event loop is closed". The extra TLS
+# handshake is negligible next to a multi-second LLM call.
 def _openai_client(api_key: str, timeout: float) -> openai.AsyncOpenAI:
     return openai.AsyncOpenAI(api_key=api_key, timeout=timeout, max_retries=MAX_RETRIES)
 
 
-@lru_cache(maxsize=4)
 def _anthropic_client(api_key: str, timeout: float) -> anthropic.AsyncAnthropic:
     return anthropic.AsyncAnthropic(api_key=api_key, timeout=timeout, max_retries=MAX_RETRIES)
 
 
-def _describe_api_error(exc: Exception) -> str:
+def _describe_api_error(exc: openai.APIError | anthropic.APIError) -> str:
     """Non-sensitive diagnostics of an SDK error (never the request or response body)."""
-    status = getattr(exc, "status_code", None)
-    request_id = getattr(exc, "request_id", None)
+    status: int | None = None
+    request_id: str | None = None
+    if isinstance(exc, (openai.APIStatusError, anthropic.APIStatusError)):
+        status, request_id = exc.status_code, exc.request_id
     return f"{type(exc).__name__} status={status} request_id={request_id}"
 
 
 async def _complete_with_openai(system: str, user: str, settings: Settings) -> LLMCompletion:
-    client = _openai_client(settings.api_key_for_provider(), settings.LLM_TIMEOUT_SECONDS)
     try:
-        response = await client.chat.completions.create(
-            model=settings.LLM_MODEL,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            max_completion_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
-        )
+        async with _openai_client(
+            settings.api_key_for_provider(), settings.LLM_TIMEOUT_SECONDS
+        ) as client:
+            response = await client.chat.completions.create(
+                model=settings.LLM_MODEL,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                max_completion_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
+            )
     except openai.APITimeoutError as exc:
-        raise LLMTimeoutError("OpenAI request timed out") from exc
+        msg = "OpenAI request timed out"
+        raise LLMTimeoutError(msg) from exc
     except openai.APIError as exc:
-        raise LLMServiceError(f"OpenAI request failed: {_describe_api_error(exc)}") from exc
+        msg = f"OpenAI request failed: {_describe_api_error(exc)}"
+        raise LLMServiceError(msg) from exc
 
     if not response.choices:
-        raise LLMServiceError("OpenAI returned no choices")
+        msg = "OpenAI returned no choices"
+        raise LLMServiceError(msg)
     choice = response.choices[0]
     usage = response.usage
-    return LLMCompletion(
-        text=choice.message.content or "",
-        model=response.model,
-        input_tokens=usage.prompt_tokens if usage else 0,
-        output_tokens=usage.completion_tokens if usage else 0,
-        finish_reason=choice.finish_reason,
-    )
+    try:
+        return LLMCompletion(
+            text=choice.message.content or "",
+            model=response.model,
+            input_tokens=usage.prompt_tokens if usage else 0,
+            output_tokens=usage.completion_tokens if usage else 0,
+            finish_reason=choice.finish_reason,
+        )
+    except ValidationError as exc:
+        msg = "OpenAI returned invalid data"
+        raise LLMServiceError(msg) from exc
 
 
 async def _complete_with_anthropic(system: str, user: str, settings: Settings) -> LLMCompletion:
-    client = _anthropic_client(settings.api_key_for_provider(), settings.LLM_TIMEOUT_SECONDS)
     try:
-        response = await client.messages.create(
-            model=settings.LLM_MODEL,
-            max_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
-            # Mark the static context as cacheable. It only takes effect once the prompt exceeds
-            # the model's minimum cacheable length; below that it is ignored at no cost.
-            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": user}],
-        )
+        async with _anthropic_client(
+            settings.api_key_for_provider(), settings.LLM_TIMEOUT_SECONDS
+        ) as client:
+            response = await client.messages.create(
+                model=settings.LLM_MODEL,
+                max_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
+                # Mark the static context as cacheable. It only takes effect once the prompt
+                # exceeds the model's minimum cacheable length; below that it is ignored.
+                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                messages=[{"role": "user", "content": user}],
+            )
     except anthropic.APITimeoutError as exc:
-        raise LLMTimeoutError("Anthropic request timed out") from exc
+        msg = "Anthropic request timed out"
+        raise LLMTimeoutError(msg) from exc
     except anthropic.APIError as exc:
-        raise LLMServiceError(f"Anthropic request failed: {_describe_api_error(exc)}") from exc
+        msg = f"Anthropic request failed: {_describe_api_error(exc)}"
+        raise LLMServiceError(msg) from exc
 
     text = "".join(block.text for block in response.content if block.type == "text")
     usage = response.usage
@@ -227,13 +245,17 @@ async def _complete_with_anthropic(system: str, user: str, settings: Settings) -
         + (usage.cache_creation_input_tokens or 0)
         + (usage.cache_read_input_tokens or 0)
     )
-    return LLMCompletion(
-        text=text,
-        model=response.model,
-        input_tokens=input_tokens,
-        output_tokens=usage.output_tokens,
-        finish_reason=response.stop_reason,
-    )
+    try:
+        return LLMCompletion(
+            text=text,
+            model=response.model,
+            input_tokens=input_tokens,
+            output_tokens=usage.output_tokens,
+            finish_reason=response.stop_reason,
+        )
+    except ValidationError as exc:
+        msg = "Anthropic returned invalid data"
+        raise LLMServiceError(msg) from exc
 
 
 CompletionFn = Callable[[str, str, Settings], Awaitable[LLMCompletion]]
@@ -260,7 +282,8 @@ async def generate_estimation(transcription: str, settings: Settings) -> Estimat
     latency_ms = round((time.perf_counter() - started) * 1000)
 
     if not completion.text.strip():
-        raise LLMServiceError("The model returned an empty estimation")
+        msg = "The model returned an empty estimation"
+        raise LLMServiceError(msg)
 
     reconciled = reconcile_totals(completion.text)
 

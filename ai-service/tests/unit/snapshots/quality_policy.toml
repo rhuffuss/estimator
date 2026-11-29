@@ -1,0 +1,75 @@
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Every stable Ruff rule is enabled (preview rules are not); each exception is justified.
+select = ["ALL"]
+ignore = [
+    "COM812",  # trailing commas are handled by `ruff format` (rule conflicts with the formatter)
+    "CPY001",  # per-file copyright headers do not apply to this project
+    "TRY003",  # contextual messages on our own exceptions are intended
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "D",        # test names document intent; docstrings would repeat them
+    "S101",     # `assert` is how pytest expresses expectations
+    "PLR2004",  # literal expected values are the point of a test
+    "SLF001",   # tests swap private collaborators (providers, SDK clients) for fakes
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "tests"]
+
+[tool.pyrefly]
+project-includes = ["app", "tests"]
+python-version = "3.11"
+# `strict`: no implicit Any anywhere (parameters, returns, generics, lambdas...).
+preset = "strict"
+# No suppression comment is honoured (`# type: ignore`, `# pyrefly: ignore`): errors get fixed.
+enabled-ignores = []
+
+[tool.pyrefly.errors]
+# On top of `strict`: every function fully annotated and no escape hatches into Any
+# (neither writing `Any` nor using values typed as `Any`, such as unvalidated JSON).
+unannotated-return = "error"
+explicit-any = "error"
+deprecated = "error"
+redundant-cast = "error"
+explicit-any-use = "error"
+no-any-return-explicit = "error"
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+    "-m", "not live",
+    "--cov=app",
+]
+xfail_strict = true
+filterwarnings = ["error"]
+markers = [
+    "live: calls the real LLM providers (needs API keys, costs money). Run: pytest -m live --no-cov",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["app"]
+
+[tool.coverage.report]
+fail_under = 100
+# No exclusion markers (not even `# pragma: no cover`): every line and branch must be tested.
+exclude_lines = []
+show_missing = true
+skip_covered = true
+
