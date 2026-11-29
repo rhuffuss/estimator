@@ -1,0 +1,27 @@
+Transcripción de la reunión de descubrimiento — Talleres Ruiz Hermanos
+Fecha: 12/11/2026 · Duración: 45 min · Asistentes: Marta (consultora), Javier Ruiz (gerente), Lucía Ruiz (administración)
+(Todos los nombres y datos son ficticios.)
+
+Marta: Gracias por el tiempo. Para empezar, contadme cómo funciona hoy el taller y qué os gustaría mejorar.
+Javier: Tenemos dos talleres, uno en Getafe y otro en Leganés, con nueve mecánicos en total. Las citas nos entran por teléfono y por WhatsApp, y las apuntamos en una hoja de cálculo compartida. Se nos solapan citas y a veces un mecánico está parado mientras el otro taller va a tope.
+Lucía: Y los presupuestos los hacemos en Word. Luego el cliente nos llama tres veces para preguntar si el coche está listo.
+Marta: Entendido. ¿Qué tendría que poder hacer el cliente?
+Javier: Reservar cita desde el móvil eligiendo taller, tipo de servicio (revisión, cambio de aceite, neumáticos, diagnóstico) y hora. Nada de app, con una web que funcione bien en el móvil nos vale.
+Lucía: Y que le llegue un aviso cuando el coche esté listo para recoger. Por WhatsApp sería ideal, si no, SMS.
+Marta: ¿Y el presupuesto? ¿El cliente tendría que aprobarlo online?
+Javier: Sí, eso nos ahorraría muchas llamadas. El mecánico hace el diagnóstico, nosotros preparamos el presupuesto y el cliente lo acepta o lo rechaza desde un enlace. Lo que acepte queda registrado.
+Marta: Para el personal, ¿qué necesitáis?
+Lucía: Un panel donde veamos la agenda de los dos talleres, podamos asignar cada coche a un mecánico y cambiar el estado: recibido, en diagnóstico, esperando aprobación, en reparación, listo.
+Javier: Los mecánicos lo consultarían desde una tablet en el taller. Solo necesitan ver sus trabajos del día y marcar cuándo terminan.
+Marta: ¿Facturáis desde algún programa?
+Lucía: Usamos un programa de facturación de escritorio. De momento no hace falta integrarlo, nos basta con poder exportar los trabajos terminados a un Excel al final del mes.
+Marta: ¿Pagos online?
+Javier: No, se paga en el taller al recoger el coche. Quizá más adelante.
+Marta: ¿Tenéis web o imagen de marca?
+Javier: Tenemos una web antigua que hizo un sobrino y el logo. Diseño no hay nada, habría que hacerlo.
+Marta: ¿Volumen aproximado?
+Lucía: Unas 40 citas a la semana entre los dos talleres, en primavera algo más.
+Marta: ¿Plazos y presupuesto?
+Javier: Nos gustaría tenerlo antes de marzo, que empieza la temporada fuerte de revisiones. De presupuesto no tenemos una cifra cerrada; queremos algo sencillo que funcione, sin florituras.
+Lucía: Ah, y lo de protección de datos: guardamos matrícula, nombre y teléfono del cliente. Nada más.
+Marta: Perfecto. Con esto preparo una estimación y os la paso la semana que viene.

@@ -1,0 +1,1 @@
+Llamada breve con Estudio Ananda (ficticio). Quieren una web sencilla para su estudio de yoga: página de inicio con horarios de clases, sección de profesores, formulario de contacto y un blog que puedan actualizar ellos mismos. Ya tienen el diseño en Figma y los textos. Les gustaría publicarla en un mes. Más adelante quizá añadan reservas online, pero no ahora.

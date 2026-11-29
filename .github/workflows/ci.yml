@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ai-service:
+    name: ai-service · lint, tests and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ai-service
+    env:
+      # CI never calls a real model: tests fake the providers and the smoke test does not
+      # hit the LLM. A dummy key only satisfies the startup configuration check.
+      LLM_PROVIDER: openai
+      OPENAI_API_KEY: sk-ci-dummy-key
+      APP_ENV: development
+      LOG_LEVEL: INFO
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: ai-service/uv.lock
+
+      - name: Install dependencies (locked)
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Tests (structure, config, context, service, API)
+        run: uv run pytest -v
+
+      - name: Smoke test against a running server
+        run: |
+          uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
+          ./scripts/smoke_test.sh || { cat uvicorn.log; exit 1; }
