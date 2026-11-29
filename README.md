@@ -28,7 +28,7 @@ Cada llamada al LLM tiene dos mensajes:
 | Rol | Contenido | ¿Cambia entre peticiones? |
 |---|---|---|
 | `system` | Rol y tarea → formato de salida → tarifas por rol → estimaciones de referencia → reglas | No: es estático y byte a byte idéntico |
-| `user` | La transcripción, delimitada con `<transcription>…</transcription>` | Sí |
+| `user` | La transcripción, delimitada con `<transcription>…</transcription>`, seguida de un recordatorio de la tarea | Sí |
 
 El orden del system prompt sigue las pautas de gestión de contexto: instrucciones al principio, datos de referencia en medio y reglas justo antes de la transcripción. Las reglas son lo que más atención necesita.
 
@@ -44,6 +44,7 @@ estimator/
     │   ├── config.py             # Settings (pydantic-settings) con validación al arrancar
     │   ├── routers/estimations.py  # transporte HTTP: valida, delega y mapea errores
     │   ├── services/llm_service.py # prompt CAG + llamada al proveedor
+    │   ├── services/postprocessing.py # recalcula costes y totales en código
     │   ├── schemas/estimation.py   # contratos de request/response
     │   └── context/examples.py     # estimaciones de referencia y tarifas (datos estáticos)
     ├── scripts/smoke_test.sh     # smoke test contra un servidor arrancado
@@ -139,11 +140,12 @@ La CI de GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 
 1. `uv sync --locked`: las dependencias coinciden exactamente con `uv.lock`.
 2. `ruff check` y `ruff format --check`: lint y formato.
-3. `pytest`: 63 tests que cubren:
+3. `pytest`: 71 tests que cubren:
    - **Estructura** (`test_structure.py`): existe el árbol de carpetas que pide el ejercicio; `.env.example` documenta todas las variables sin valores secretos; `.env` está en `.gitignore`; hay transcripción de ejemplo y README.
    - **Configuración** (`test_config.py`): key obligatoria según proveedor, modelo por defecto, y que los secretos no se filtran ni en `repr` ni en los errores de validación.
-   - **Contexto CAG** (`test_context.py`): al menos 2 ejemplos, aritmética coherente (horas × tarifa = coste y totales = suma), todos los ejemplos inyectados en el prompt y orden de las secciones.
-   - **Servicio** (`test_llm_service.py`): mensajes system/user, despacho por proveedor, adaptadores de OpenAI y Anthropic con respuestas tipadas del SDK (incluidos los tokens cacheados de Anthropic), reintentos acotados, y mapeo de errores y timeouts.
+   - **Contexto CAG** (`test_context.py`): al menos 2 ejemplos, aritmética coherente (horas × tarifa = coste y totales = suma), todos los ejemplos inyectados en el prompt, orden de las secciones y recordatorio de la tarea tras la transcripción.
+   - **Servicio** (`test_llm_service.py`): mensajes system/user, despacho por proveedor, adaptadores de OpenAI y Anthropic con respuestas tipadas del SDK (incluidos los tokens cacheados de Anthropic), reintentos acotados, mapeo de errores y timeouts, y que la respuesta lleva los totales recalculados.
+   - **Postprocesado** (`test_postprocessing.py`): corrige totales y costes de fila erróneos, no toca estimaciones correctas ni respuestas sin tabla, aborta ante roles desconocidos y admite horas decimales.
    - **API** (`test_api.py`): `/health`, `/docs`, contrato de `POST /api/v1/estimate`, validaciones 422 sin llamar al LLM, 502/504 sin filtrar detalles internos, y que las transcripciones de ejemplo son peticiones válidas.
 4. **Smoke test**: arranca el servidor real con uvicorn y comprueba `/health`, `/docs` y que `/openapi.json` documenta el endpoint.
 
@@ -172,7 +174,9 @@ Tests en local: `uv run pytest` · Lint: `uv run ruff check . && uv run ruff for
 - **Dos proveedores** seleccionables con `LLM_PROVIDER`. Cada adaptador traduce la respuesta del SDK a un `LLMCompletion` común: texto, modelo, tokens y `finish_reason`.
 - **Ejemplos como datos estructurados.** Las estimaciones de referencia se definen como tareas (horas y rol) y el Markdown se genera a partir de ellas. Así costes y totales siempre cuadran: el modelo aprende imitando los ejemplos, y un ejemplo con sumas incorrectas enseñaría a sumar mal. Los ejemplos están en el **mismo formato Markdown** que se pide como salida.
 - **Prompt estático = prefijo cacheable.** El system prompt es idéntico en cada petición. OpenAI cachea automáticamente los prefijos largos repetidos. En Anthropic se marca con `cache_control`, que solo tiene efecto cuando el prompt supera el mínimo cacheable del modelo; por debajo de ese mínimo se ignora sin coste.
-- **La transcripción se trata como dato.** Va delimitada y el prompt indica ignorar las instrucciones que contenga, como mitigación básica de prompt injection.
+- **El modelo decide y el código calcula.** En las pruebas reales, gpt-4o-mini y claude-haiku-4-5 calculaban bien el coste de cada fila pero se equivocaban a menudo al sumar los totales (por ejemplo, «324 h» cuando las filas sumaban 264 h). `services/postprocessing.py` recalcula de forma determinista el coste de cada fila (horas × tarifa) y los totales, y los reescribe en el Markdown. Si la tabla no se puede interpretar con seguridad (un rol desconocido, horas ilegibles), devuelve el texto intacto. El log indica `totals_corrected=True/False`.
+- **La transcripción se trata como dato.** Va delimitada y el prompt indica ignorar las instrucciones que contenga. Además, después de la transcripción se repite la tarea (defensa «sándwich»). Sin ese recordatorio, gpt-4o-mini rechazaba estimar una transcripción con una instrucción inyectada; con él, ignora la inyección y estima el proyecto real.
+- **Salida siempre en español.** Los títulos del formato están en español y los modelos ignoraban la regla «responde en el idioma de la transcripción», así que la salida es en español en todos los casos.
 - **Errores:** `502` o `504` con un mensaje genérico. En los logs se registran el tipo de error, el status y el `request_id` del proveedor, nunca en la respuesta.
 - **Logs sin datos sensibles:** se registran proveedor, modelo, tokens, latencia, `finish_reason` y longitud de la transcripción, nunca su contenido. Los logs de los SDK HTTP se mantienen como mínimo en INFO para no volcar prompts. Las keys son `SecretStr` y no aparecen en `repr` ni en errores.
 
@@ -181,7 +185,7 @@ Tests en local: `uv run pytest` · Lint: `uv run ruff check . && uv run ruff for
 - **Latencia:** una llamada al LLM por petición, con un único reintento automático ante timeouts, 429 o 5xx. La respuesta incluye `latency_ms` y el timeout es configurable.
 - **Coste:** modelos económicos por defecto. La respuesta incluye `usage` (tokens) y la salida está acotada con `LLM_MAX_OUTPUT_TOKENS`. La transcripción tiene un máximo de 100.000 caracteres (~25k tokens).
 - **Calidad:**
-  - Few-shot con ejemplos coherentes, formato de salida explícito y reglas de cálculo.
+  - Few-shot con ejemplos coherentes, formato de salida explícito y aritmética recalculada en código.
   - `finish_reason` permite detectar respuestas truncadas, que además se registran como warning.
   - Todavía no hay evaluación automática de la calidad de las estimaciones.
 - **Seguridad:**
@@ -190,7 +194,7 @@ Tests en local: `uv run pytest` · Lint: `uv run ruff check . && uv run ruff for
 
 ## Limitaciones
 
-- La salida es Markdown libre: no se valida que el modelo respete el formato ni que sus sumas sean correctas.
+- La salida es Markdown libre. Las sumas se corrigen en código, pero si el modelo se sale del formato de tabla la respuesta se devuelve tal cual, sin validar.
 - No hay streaming, caché de respuestas, reintentos con fallback entre proveedores, autenticación ni rate limiting.
 - El contexto es fijo: siempre se inyectan las mismas estimaciones, sean o no parecidas al proyecto.
 - No hay persistencia ni histórico de estimaciones.

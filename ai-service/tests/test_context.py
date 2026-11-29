@@ -60,3 +60,8 @@ def test_system_prompt_section_order() -> None:
 def test_user_message_carries_the_transcription_as_delimited_data() -> None:
     message = build_user_message("hola mundo")
     assert "<transcription>\nhola mundo\n</transcription>" in message
+
+
+def test_user_message_restates_the_task_after_the_transcription() -> None:
+    message = build_user_message("hola mundo")
+    assert message.rindex("Estima el proyecto") > message.index("</transcription>")

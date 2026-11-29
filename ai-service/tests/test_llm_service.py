@@ -243,3 +243,22 @@ async def test_provider_errors_keep_non_sensitive_diagnostics(
     fake_openai_client(monkeypatch, AsyncMock(side_effect=error))
     with pytest.raises(LLMServiceError, match="NotFoundError status=404"):
         await llm_service._complete_with_openai("S", "U", get_settings())
+
+
+async def test_generate_estimation_returns_recomputed_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrong = (
+        "## Estimación: X\n\n| # | Tarea | Rol | Horas | Coste (EUR) |\n|---|---|---|---:|---:|\n"
+        "| 1 | API | Backend | 10 | 550 |\n| 2 | Tests | QA | 10 | 450 |\n\n"
+        "- **Total horas:** 25 h\n- **Coste total:** 1.200 EUR\n"
+    )
+    completion = LLMCompletion(
+        text=wrong, model="m", input_tokens=1, output_tokens=1, finish_reason="stop"
+    )
+    monkeypatch.setitem(llm_service._PROVIDERS, "openai", FakeProvider(completion=completion))
+
+    result = await generate_estimation(VALID_TRANSCRIPTION, get_settings())
+
+    assert "- **Total horas:** 20 h" in result.estimation
+    assert "- **Coste total:** 1.000 EUR" in result.estimation
