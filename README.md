@@ -4,7 +4,7 @@ Servicio que convierte la transcripción de una reunión con un cliente en una *
 
 | Sesión | Rama | Contenido |
 |---|---|---|
-| S2 | [`pre-session-02`](../../tree/pre-session-02) | Scaffolding FastAPI con arquitectura CAG + pipeline de validación |
+| S2 | [`pre-session-02`](../../tree/pre-session-02) | Scaffolding FastAPI con arquitectura CAG + validación automática |
 
 > Rama actual: **`pre-session-02`**.
 
@@ -36,7 +36,6 @@ El orden del system prompt sigue las pautas de gestión de contexto: instruccion
 
 ```text
 estimator/
-├── .github/workflows/ci.yml      # pipeline de validación automática
 ├── examples/transcripts/         # transcripciones de reunión de ejemplo (ficticias)
 └── ai-service/                   # servicio IA (Python 3.11 · uv · FastAPI)
     ├── app/
@@ -48,7 +47,7 @@ estimator/
     │   ├── schemas/estimation.py   # contratos de request/response
     │   └── context/examples.py     # estimaciones de referencia y tarifas (datos estáticos)
     ├── scripts/smoke_test.sh     # smoke test contra un servidor arrancado
-    ├── tests/unit/               # tests herméticos (CI): 100 % de cobertura
+    ├── tests/unit/               # tests herméticos: 100 % de cobertura
     ├── tests/live/               # tests end-to-end contra los LLM reales (opt-in)
     ├── .env.example
     └── pyproject.toml / uv.lock
@@ -137,13 +136,15 @@ La configuración se valida **al arrancar**. Si falta la key del proveedor elegi
 
 ## Calidad del código y validación automática
 
+La estructura de carpetas y el funcionamiento del servicio se validan automáticamente con los tests (`test_structure.py` y `test_api.py`) y con el smoke test contra el servidor real (`scripts/smoke_test.sh`).
+
 ### Herramientas
 
 | Ámbito | Herramienta | Política |
 |---|---|---|
 | Validación de datos | **Pydantic v2** | Se valida en todas las fronteras. **Entrada HTTP**: `strict`, `extra="forbid"` y límites de longitud. **Salida HTTP**: modelos de respuesta y `ErrorResponse` documentado en OpenAPI. **Configuración**: `pydantic-settings`, que no arranca si falta la key o hay valores inválidos, y que rechaza claves desconocidas en `.env` para que una errata no pase desapercibida. **Datos del proveedor**: `LLMCompletion`; un dato inválido, como tokens negativos, se convierte en un 502 y nunca en un 500. **Datos de referencia**: dataclasses de Pydantic validadas al importar (`Role` es un `Literal` y las horas, `PositiveInt`). Los tests también leen las respuestas de la API con estos modelos. |
 | Lint | **Ruff** con `select = ["ALL"]` | Están activas todas las reglas estables de Ruff; las de *preview* no. Hay 3 excepciones globales justificadas en `pyproject.toml`: conflicto con el formateador, cabeceras de copyright y mensajes en excepciones propias. La convención Google de pydocstyle desactiva las reglas de docstrings incompatibles con ella. En `tests/` se ignoran además la familia D (docstrings) y las reglas S101, PLR2004 y SLF001, y en todo el código hay un único `# noqa`, justificado. Es más estricto que las configuraciones curadas de proyectos de referencia como Home Assistant, Pydantic o FastAPI, que eligen subconjuntos. |
-| Formato | **Ruff format** | Obligatorio en la CI. |
+| Formato | **Ruff format** | Se comprueba con `ruff format --check`. |
 | Tipos | **Pyrefly** (Meta) con preset `strict` | Ningún `Any` implícito. Además son error: retornos sin anotar, `Any` explícito tanto al escribirlo como al usar valores de tipo `Any` (por ejemplo, JSON sin validar), APIs deprecadas y casts redundantes. **No se respeta ningún comentario de supresión** (`enabled-ignores = []`): `# type: ignore` y `# pyrefly: ignore` no tienen efecto. Todo el código, tests incluidos, está tipado al completo. |
 | Tests | **pytest** | Orden aleatorio (`pytest-randomly`), los warnings son errores, `--strict-markers` y `--strict-config`. |
 | Cobertura | **pytest-cov** | **100 % de líneas y ramas** obligatorio (`fail_under = 100`), sin marcadores de exclusión: `# pragma: no cover` no tiene efecto. |
@@ -159,7 +160,7 @@ La configuración se valida **al arrancar**. Si falta la key del proveedor elegi
 
 ```text
 ai-service/tests/
-├── unit/   # 111 tests herméticos: sin red, sin .env y sin LLM real (CI)
+├── unit/   # 111 tests herméticos: sin red, sin .env y sin LLM real
 └── live/   # 10 tests end-to-end contra OpenAI y Anthropic reales (opt-in, cuestan dinero)
 ```
 
@@ -201,17 +202,9 @@ ai-service/tests/
   - Una prompt injection se ignora.
   - Una conversación que no es de software se rechaza.
 
-### Pipeline (CI)
+### Cómo ejecutar las comprobaciones
 
-La CI de GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) se ejecuta en cada push y cada pull request:
-
-1. `uv sync --locked`: las dependencias coinciden exactamente con `uv.lock`.
-2. `ruff check` (todas las reglas) y `ruff format --check`.
-3. `pyrefly check`: tipado estricto. Los errores aparecen como anotaciones en el PR.
-4. `pytest`: tests unitarios con un 100 % de cobertura de ramas.
-5. **Smoke test**: arranca el servidor real con uvicorn y comprueba `/health`, `/docs` y que `/openapi.json` documenta el endpoint.
-
-La CI **nunca llama a un LLM real**: no hay coste ni secretos en el pipeline. En local, con tu `.env`:
+Los tests unitarios nunca llaman a un LLM real: no tienen coste ni necesitan claves. Los tests `live` y el smoke test con `RUN_ESTIMATE=1` usan tu `.env`.
 
 ```bash
 cd ai-service
